@@ -1,5 +1,28 @@
 # Remaster Lab — agent instructions
 
+## Parallel sessions: git workflow
+
+Several agent sessions work on this repo at once, from different terminals, all as the
+same GitHub user. `main` is protected by a ruleset: direct pushes are rejected; changes
+land only through a PR whose CI (`test`, `secret-scan`) is green. Merging `main`
+auto-deploys the public site, so never merge anything you haven't tested.
+
+1. **Never commit on `main`, and never edit files in a directory another session may be
+   using.** Before changing anything, make your own worktree and branch:
+   `git fetch origin && git worktree add ../remaster-lab-wt/<branch> -b <branch> origin/main`
+   (or use your built-in worktree isolation). Do all work there.
+2. **Before pushing**, both must pass locally: `node tests/run.js` and `python3 web/build.py`.
+3. **Land it**: `git push -u origin <branch>`, then `gh pr create --fill`, then
+   `gh pr merge --auto --squash`. GitHub merges it by itself when CI passes, deletes the
+   branch, and deploys. Don't wait around for the merge unless the change is urgent;
+   check `gh pr checks` later if you need to confirm.
+4. **If the PR conflicts**: `git fetch origin && git rebase origin/main && git push --force-with-lease`.
+5. **Afterwards**: `git worktree remove ../remaster-lab-wt/<branch>` (from the main checkout).
+6. **Emergency direct push** (owner's call only, never an agent's own initiative):
+   disable the ruleset, push, re-enable —
+   `gh api -X PUT repos/AviralGupta2211/remaster-lab/rulesets/29374426 -F enforcement=disabled`
+   then the same with `-F enforcement=active`.
+
 ## Spotify Web API work
 
 This app's Spotify integration (`web/src/spotify.js`) runs on a **Personal-tier** Spotify app:
