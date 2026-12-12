@@ -169,5 +169,108 @@ test('toy tokenizer: the same sound gets the same token, different sounds differ
   assert(r.tokens[0] < r.tokens[1], 'dark sounds get lower numbers than bright ones');
 });
 
+// ---------- AI message layer ----------
+// a 50 s "mastered" bed, like the drop-detector's synthetic track: five sines pulsing at 120 BPM plus
+// noise lowpassed under 12 kHz (music has almost nothing above 17 kHz), peak about 0.3
+function fir(x, fc, srate, taps) { // Blackman-windowed sinc lowpass (~74 dB stopband)
+  const h = new Float64Array(taps), M = (taps - 1) / 2; let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const d = i - M, s = d === 0 ? 2 * fc / srate : Math.sin(2 * Math.PI * fc * d / srate) / (Math.PI * d);
+    h[i] = s * (0.42 - 0.5 * Math.cos(2 * Math.PI * i / (taps - 1)) + 0.08 * Math.cos(4 * Math.PI * i / (taps - 1))); sum += h[i];
+  }
+  for (let i = 0; i < taps; i++) h[i] /= sum;
+  const y = new Float32Array(x.length);
+  for (let n2 = 0; n2 < x.length; n2++) { let a = 0; for (let i = 0; i < taps; i++) { const p = n2 - i + M; if (p >= 0 && p < x.length) a += h[i] * x[p]; } y[n2] = a; }
+  return y;
+}
+function resample4448(x) { // 44.1k -> 48k: polyphase windowed sinc, exact ratio 160/147, 32 taps per output sample
+  const up = 160, down = 147, T = 16, outLen = Math.floor(x.length * up / down), y = new Float32Array(outLen);
+  const coef = new Float64Array(up * 2 * T);
+  for (let p = 0; p < up; p++) for (let j = 0; j < 2 * T; j++) {
+    const d = j - T + 1 - (p * down) % up / up, s = d === 0 ? 1 : Math.sin(Math.PI * d) / (Math.PI * d);
+    coef[p * 2 * T + j] = s * (0.5 + 0.5 * Math.cos(Math.PI * d / T));
+  }
+  for (let n2 = 0; n2 < outLen; n2++) {
+    const base = Math.floor(n2 * down / up) - T + 1, co = (n2 % up) * 2 * T;
+    let a = 0;
+    for (let j = 0; j < 2 * T; j++) { const q = base + j; if (q >= 0 && q < x.length) a += coef[co + j] * x[q]; }
+    y[n2] = a;
+  }
+  return y;
+}
+const q16 = x => { const y = new Float32Array(x.length); for (let i = 0; i < x.length; i++) y[i] = Math.round(Math.max(-1, Math.min(1, x[i])) * 32767) / 32768; return y; };
+const scale = (x, g) => { const y = new Float32Array(x.length); for (let i = 0; i < x.length; i++) y[i] = g * x[i]; return y; };
+
+const AIsr = 44100, AIn = AIsr * 50, R4 = rnd(21);
+let AInoise = new Float32Array(AIn);
+for (let i = 0; i < AIn; i++) AInoise[i] = R4() * 2 - 1;
+AInoise = fir(AInoise, 12000, AIsr, 63);
+const AIbed = new Float32Array(AIn);
+for (let i = 0; i < AIn; i++) {
+  const t = i / AIsr, am = 0.55 - 0.45 * Math.cos(2 * Math.PI * 2 * t); // 120 BPM pulse
+  AIbed[i] = am * (0.09 * Math.sin(2 * Math.PI * 110 * t) + 0.07 * Math.sin(2 * Math.PI * 220 * t) + 0.05 * Math.sin(2 * Math.PI * 440 * t)
+    + 0.035 * Math.sin(2 * Math.PI * 880 * t) + 0.02 * Math.sin(2 * Math.PI * 3520 * t)) + 0.05 * AInoise[i];
+}
+const AImsg = 'Remaster Lab — the song hides its own lyrics 🎶';
+const AIlayer = DSP.aiEncode(AImsg, AIn, AIsr);
+const AIemb = new Float32Array(AIn);
+for (let i = 0; i < AIn; i++) AIemb[i] = AIbed[i] + AIlayer[i];
+const AIcropAt = Math.floor((12 + 4 * R4()) * AIsr) + 29; // never lands on a symbol boundary
+const AIcrop = x => x.slice(AIcropAt, AIcropAt + 20 * AIsr);
+const decoded = (x, srate) => { const r = DSP.aiDecode(x, srate); return r ? r.text : '(null)'; };
+
+test('a hidden ultrasonic message survives a clean round trip, emoji and all', () => {
+  const r = DSP.aiDecode(AIemb, AIsr);
+  assert(r && r.text === AImsg && r.reps >= 1 && r.score > 0.3, JSON.stringify(r));
+});
+test('16-bit quantization does not lose the message', () => assert.strictEqual(decoded(q16(AIemb), AIsr), AImsg));
+test('the message survives at half volume', () => assert.strictEqual(decoded(scale(q16(AIemb), 0.5), AIsr), AImsg));
+test('a random 20 s excerpt still gives up the message', () => assert.strictEqual(decoded(AIcrop(AIemb), AIsr), AImsg));
+test('resampling 44.1 to 48 kHz keeps the message intact', () => assert.strictEqual(decoded(resample4448(AIemb), 48000), AImsg));
+test('the gauntlet: 16-bit, half volume, cropped and resampled at once', () =>
+  assert.strictEqual(decoded(resample4448(AIcrop(scale(q16(AIemb), 0.5))), 48000), AImsg));
+test('embedding the layer leaves the tempo and beat grid alone', () => {
+  const lay = DSP.aiEncode(AImsg, n, sr), m2 = new Float32Array(n); // the 120 BPM song from the top, layer added
+  for (let i = 0; i < n; i++) m2[i] = mono[i] + lay[i];
+  const a1 = DSP.analyze(m2, sr);
+  assert(Math.abs(a.bpm - a1.bpm) < 0.05, a.bpm + ' vs ' + a1.bpm);
+  assert(a.beats.length === a1.beats.length && a.beats.every((b, i) => Math.abs(b - a1.beats[i]) < 0.005), 'beat grid moved');
+});
+test('under noise right on the band, combining repetitions still recovers the exact message', () => {
+  const n2 = 30 * AIsr, msg2 = 'combining proves the layer', R5 = rnd(21);
+  const NS = 80, fr2 = [], ph2 = []; // narrowband noise sitting on 17.6-19.3 kHz, loud enough that one repetition fails CRC
+  for (let k = 0; k < NS; k++) { fr2.push(17600 + R5() * 1700); ph2.push(R5() * 2 * Math.PI); }
+  const lay2 = DSP.aiEncode(msg2, n2, AIsr), x2 = new Float32Array(n2);
+  for (let i = 0; i < n2; i++) {
+    const t = i / AIsr; let v = 0.12 * Math.sin(2 * Math.PI * 220 * t) + lay2[i];
+    for (let k = 0; k < NS; k++) v += 0.003 * Math.sin(2 * Math.PI * fr2[k] * t + ph2[k]);
+    x2[i] = v;
+  }
+  const r2 = DSP.aiDecode(x2, AIsr);
+  assert(r2 && r2.text === msg2 && r2.reps >= 2, JSON.stringify(r2));
+});
+test('a short excerpt decodes even when the loudest sync peak has no room for its frame', () => {
+  const msg3 = 'x'.repeat(120), frame3 = (19 + 120) * Math.round(0.04 * AIsr); // 5.56 s frame
+  const lay3 = DSP.aiEncode(msg3, AIn, AIsr);
+  const y = new Float32Array(AIn); for (let i = 0; i < AIn; i++) y[i] = AIbed[i] + lay3[i];
+  for (const at of [3.1, 9.7, 16.3, 23.9, 31.4]) { // spec worst case is 2 frames = 11.12 s; give 11.6 s from assorted phases
+    const c = y.slice(Math.floor(at * AIsr) + 17, Math.floor(at * AIsr) + 17 + Math.floor(11.6 * AIsr));
+    assert(c.length > 2 * frame3, 'excerpt too short to be a fair test');
+    assert.strictEqual(decoded(c, AIsr), msg3, 'false null at ' + at + ' s');
+  }
+});
+test('no message is claimed where none was hidden', () => assert.strictEqual(DSP.aiDecode(AIbed, AIsr), null));
+test('an MP3-style 16 kHz lowpass (then 16-bit, as any transcode ends) silences the layer to a clean null', () =>
+  assert.strictEqual(DSP.aiDecode(q16(fir(AIemb.slice(0, 20 * AIsr), 16000, AIsr, 201)), AIsr), null));
+test('the API refuses empty text, oversize payloads and low sample rates', () => {
+  assert.strictEqual(DSP.aiEncode('', AIn, AIsr), null);
+  assert.strictEqual(DSP.aiEncode('x'.repeat(193), AIn, AIsr), null);
+  assert.notStrictEqual(DSP.aiEncode('x'.repeat(192), AIn, AIsr), null);
+  assert.strictEqual(DSP.aiEncode('hello', AIn, 32000), null);
+  assert.strictEqual(DSP.aiDecode(AIbed, 32000), null);
+  assert.strictEqual(DSP.aiBand(32000), null);
+  assert.strictEqual(DSP.aiBand(AIsr).tones.length, 16);
+});
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed');
 process.exit(failed ? 1 : 0);

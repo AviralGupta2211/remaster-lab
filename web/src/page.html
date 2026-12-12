@@ -385,6 +385,7 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
       <button data-v="eq">Equation</button>
       <button data-v="fp">Fingerprint</button>
       <button data-v="aiv" title="The song the way an AI model is given it">AI view</button>
+      <button data-v="msg" title="Hide an inaudible message inside the song">Hidden message</button>
     </div>
     <div class="seg" role="group" aria-label="Analysis mode"><button id="modeInsight" class="on" title="Look at the analysis">Insight</button><button id="modeControl" title="Use the analysis to shape the sound">Control</button></div>
     </div>
@@ -430,6 +431,17 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
       </div>
       <canvas class="big" id="aivCv" style="height:560px"></canvas>
       <p class="note"><b>1.</b> A model is not given the waveform you see on the deck. It gets this: the sound cut into short frames, each one measured in 64 pitch bands spaced the way the ear hears (finer low down, coarser up top), with loudness in decibels. The window is the 7.8 seconds the separation model works on at a time. <b>2.</b> The same window coloured by who owns each point of sound: the share of the energy each stem ended up with. Where colours blend, two instruments overlap and the split is a judgement call. With AI stems this is what HTDemucs decided; with the built-in split it is the rule-based masks. <b>3.</b> How models that <i>generate</i> sound see a song: as a string of numbered "sound words". This codebook is a toy with 48 words, learned from this song alone by grouping similar frames (real codecs learn thousands from huge libraries and stack several per moment). The same number comes back when the same sound does. The bars show what the current word stands for and the line what was really there, so the gap is the detail a token leaves out.</p>
+    </div>
+    <div class="view" id="v-msg">
+      <div class="row" style="margin-bottom:10px">
+        <input class="text-in" id="aimsgIn" maxlength="192" placeholder="A message to hide in the song (up to 192 bytes)" aria-label="Message to hide" style="min-width:220px">
+        <button class="btn primary" id="aimsgEmbed" disabled>Embed</button>
+        <button class="btn" id="aimsgDecode" disabled>Decode</button>
+        <label class="btn file-btn">Decode a file…<input id="aimsgFile" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.aac"></label>
+      </div>
+      <div id="aimsgResult"></div>
+      <canvas class="big" id="aimsgCv" style="margin-top:10px"></canvas>
+      <p class="note" id="aimsgNote">Hides text in the song as faint tones between 17.7 and 19.2 kHz — above what ears notice, at −36 dBFS under the music. Four tones sound at once (4-channel FSK, 25 bytes a second) and the message repeats for the whole song with checksums, so the decoder returns the exact message or nothing, never a guess. It survives this app's own WAV export, 16-bit audio, volume changes, excerpts and resampling. Lossy steps — MP3, AAC, Opus, Bluetooth — usually cut the band off and erase it; either way the checksums keep a damaged message from decoding as the wrong text.</p>
     </div>
     <div class="view" id="v-fp">
       <div class="split2" style="grid-template-columns:minmax(0,1fr) minmax(0,340px)">

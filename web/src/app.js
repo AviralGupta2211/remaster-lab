@@ -116,7 +116,7 @@ var S = {
   sel: 0, ab: 'B', loop: false, solo: {},
   playing: false, pos: 0, ctxStart: 0, startPos: 0, graph: null, origNodes: null,
   library: [], index: new Map(), versions: [], renders: [],
-  peaks: {}
+  peaks: {}, aiMsg: null
 };
 
 // ---------- demo track ----------
@@ -171,6 +171,7 @@ function loadBuffer(buf, title) {
   S.song = { id: null, title: title, sr: buf.sampleRate, duration: buf.duration, orig: buf, mono: mono, stems: null, analysis: null, fp: null, stemSource: null };
   S.recipe = { master: defMaster(), zones: [], motion: defMotion(), regions: [{ id: uid(), name: 'Whole song', start: 0, end: buf.duration, stems: freshStems(), bands: freshBands() }] };
   S.sel = 0; S.pos = 0; S.solo = {}; S.peaks = { orig: peaksOf(buf) }; S.wc = waveColors(buf); ovImg = null;
+  S.aiMsg = null; aimsgReset();
   $('songTitle').textContent = title;
   renderChips(); renderRack(); renderSpace(); drawAll(); enableUI();
   status('Analysing the song…', 0.02);
@@ -592,6 +593,10 @@ function doRender(keep) {
   status('Rendering the remaster…', 0.4);
   var name = $('verName').value.trim() || currentVersionName || 'My remaster';
   renderOffline().then(function (buf) {
+    if (S.aiMsg) { // re-synthesize the hidden layer onto the final mix, after the whole effects chain
+      var lay = DSP.aiEncode(S.aiMsg, buf.length, buf.sampleRate);
+      if (lay) for (var ch = 0; ch < buf.numberOfChannels; ch++) { var cd = buf.getChannelData(ch); for (var li = 0; li < lay.length; li++) cd[li] += lay[li]; }
+    }
     status('Packing the file…', 0.9);
     var wav = wavBlob(buf);
     if (keep) {
@@ -745,6 +750,7 @@ function enableUI() {
   $('aiBtn').disabled = !has || aiBusy;
   ['splitBtn', 'mergeBtn', 'resetRegBtn', 'copyAllBtn', 'resetRegionBtn', 'saveVerBtn', 'exportJsonBtn', 'testClipBtn'].forEach(function (id) { $(id).disabled = !has; });
   $('regName').disabled = !has;
+  $('aimsgEmbed').disabled = !has || aimsgRunning; $('aimsgDecode').disabled = !has || aimsgRunning;
   if (has && !S.song.analysis) { $('resetRegBtn').disabled = true; $('testClipBtn').disabled = true; }
 }
 
@@ -1122,8 +1128,118 @@ function drawAiv() {
   g.globalAlpha = 1; g.strokeStyle = fg; g.lineWidth = 1.5; g.beginPath(); for (m = 0; m < M; m++) { var rv = AIV.X[ti * M + m], xx = left + (m + 0.5) * bwd, yy = py + ph - rv * ph; if (!m) g.moveTo(xx, yy); else g.lineTo(xx, yy); } g.stroke();
 }
 document.querySelectorAll('#aivShow button').forEach(function (b) { b.onclick = function () { AIV.show = b.dataset.v; document.querySelectorAll('#aivShow button').forEach(function (x) { x.classList.toggle('on', x === b); }); drawAiv(); }; });
+// ---------- AI message layer: an inaudible 17.7-19.2 kHz note under the music ----------
+var AIMSG = { key: '', busy: false, prog: 0, ready: false, dec: null, img: null, imgTheme: '', mags: null, cols: 0, span: 0 };
+var aimsgRunning = false;
+function utf8len(s) { try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length; } } // lone surrogates must not throw mid-draw
+function aimsgKey() { return S.song ? S.song.title + '|' + S.song.duration + '|' + (S.aiMsg || '') : ''; }
+function aimsgReset() { AIMSG.key = ''; AIMSG.ready = false; AIMSG.img = null; AIMSG.dec = null; var el = $('aimsgResult'); if (el) el.innerHTML = ''; if (aimsgRunning) aimsgBusyUI(false); }
+function aimsgCompute() {
+  var key = aimsgKey(); if (!S.song || AIMSG.busy || AIMSG.key === key) return;
+  var band = DSP.aiBand(S.song.sr); if (!band) return;
+  AIMSG.busy = true; AIMSG.prog = 0; AIMSG.ready = false;
+  var song = S.song, x = song.mono, sr = song.sr, N = Math.round(band.winSec * sr), hop = Math.round(0.01 * sr);
+  var cols = Math.max(1, Math.min(Math.floor((x.length - N) / hop) + 1, 3000)); // 10 ms hops over the first ~30 s
+  var F = [], k; for (k = 0; k < 16; k++) F.push(band.tones[k]); F.push(band.pilot); for (k = 0; k < 3; k++) F.push(band.probes[k]);
+  var NF = F.length, wr = new Float64Array(NF), wi = new Float64Array(NF), win = DSP.hann(N);
+  for (k = 0; k < NF; k++) { var fw = 2 * Math.PI * F[k] / sr; wr[k] = Math.cos(fw); wi[k] = Math.sin(fw); }
+  var re = new Float64Array(NF), im = new Float64Array(NF), cr = new Float64Array(NF), ci = new Float64Array(NF);
+  var mags = new Float32Array(cols * NF), col = 0;
+  (function slice() {
+    if (S.song !== song || aimsgKey() !== key) { AIMSG.busy = false; return; } // song changed or a message was embedded meanwhile
+    var end = Math.min(cols, col + 50), i, v, t;
+    for (; col < end; col++) {
+      var st = col * hop;
+      for (k = 0; k < NF; k++) { re[k] = 0; im[k] = 0; cr[k] = 1; ci[k] = 0; }
+      for (i = 0; i < N; i++) {
+        v = win[i] * x[st + i];
+        for (k = 0; k < NF; k++) { re[k] += v * cr[k]; im[k] += v * ci[k]; t = cr[k] * wr[k] - ci[k] * wi[k]; ci[k] = cr[k] * wi[k] + ci[k] * wr[k]; cr[k] = t; }
+      }
+      for (k = 0; k < NF; k++) mags[col * NF + k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+    }
+    AIMSG.prog = col / cols; drawAimsg();
+    if (col < cols) { setTimeout(slice, 0); return; }
+    AIMSG.mags = mags; AIMSG.cols = cols; AIMSG.span = cols * hop / sr; AIMSG.img = null;
+    AIMSG.key = key; AIMSG.busy = false; AIMSG.ready = true; drawAimsg();
+  })();
+}
+function aimsgImage() { // 18-row offscreen heat strip: 16 tones (highest at the top), pilot, probe noise floor
+  var theme = css('--panel-2'); if (AIMSG.img && AIMSG.imgTheme === theme) return AIMSG.img;
+  var cols = AIMSG.cols, NF = 20, lut = spectroColor(), mags = AIMSG.mags;
+  var c = document.createElement('canvas'); c.width = cols; c.height = 18;
+  var g = c.getContext('2d'), id = g.createImageData(cols, 18), d = id.data;
+  var mx = -1e9, i, db;
+  for (i = 0; i < cols * NF; i++) { if (i % NF > 16) continue; db = 20 * Math.log10(mags[i] + 1e-9); if (db > mx) mx = db; }
+  function px(xc, row, m) {
+    db = 20 * Math.log10(m + 1e-9); var v = Math.max(0, Math.min(255, Math.round((db - mx + 46) / 46 * 255)));
+    var o = (row * cols + xc) * 4; d[o] = lut[v * 3]; d[o + 1] = lut[v * 3 + 1]; d[o + 2] = lut[v * 3 + 2]; d[o + 3] = 255;
+  }
+  for (var xc = 0; xc < cols; xc++) {
+    for (var r = 0; r < 16; r++) px(xc, r, mags[xc * NF + (15 - r)]);
+    px(xc, 16, mags[xc * NF + 16]);
+    px(xc, 17, (mags[xc * NF + 17] + mags[xc * NF + 18] + mags[xc * NF + 19]) / 3);
+  }
+  g.putImageData(id, 0, 0); AIMSG.imgTheme = theme; return (AIMSG.img = c);
+}
+function drawAimsg() {
+  var cv = $('aimsgCv'); if (!cv || !cv.offsetParent) return;
+  var o = setupCanvas(cv), g = o.g, w = o.w, h = o.h; g.clearRect(0, 0, w, h);
+  if (!S.song) { msg(g, w, h, 'Load a song, then hide a message in it.'); return; }
+  var band = DSP.aiBand(S.song.sr);
+  if (!band) { msg(g, w, h, 'Sampled at ' + (S.song.sr / 1000).toFixed(1) + ' kHz — too low to carry the 17.7–19.2 kHz layer.'); return; }
+  if (AIMSG.key !== aimsgKey() && !AIMSG.busy) aimsgCompute();
+  if (!AIMSG.ready || AIMSG.key !== aimsgKey()) { msg(g, w, h, 'Listening to the ultrasonic band… ' + Math.round(AIMSG.prog * 100) + '%'); return; }
+  var fD = css('--f-display'), fM = css('--f-mono'), muted = css('--muted'), fg = css('--fg'), acc = css('--accent'), line = css('--line');
+  var left = 52, pw = w - left - 10, span = AIMSG.span, img = aimsgImage();
+  g.font = '600 11px ' + fD; g.fillStyle = muted;
+  g.fillText('THE HIDDEN LAYER · 16 FSK TONES, 17.8–19.15 kHz · FIRST ' + Math.round(span) + ' s', left, 12);
+  if (S.aiMsg) { g.textAlign = 'right'; g.fillText('A MESSAGE IS EMBEDDED', left + pw, 12); g.textAlign = 'left'; }
+  var y0 = 20, textH = 26, axisH = 16, stripH = 10, rh = h - y0 - 2 * (stripH + 4) - textH - axisH;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(img, 0, 0, AIMSG.cols, 16, left, y0, pw, rh); // the player-piano ribbon
+  g.font = '10px ' + fM; g.textAlign = 'right';
+  ['19.0k', '18.6k', '18.2k', '17.8k'].forEach(function (lb, ci2) { g.fillStyle = muted; g.fillText(lb, left - 5, y0 + (ci2 + 0.5) / 4 * rh + 3); if (ci2) { g.strokeStyle = line; g.beginPath(); g.moveTo(left, y0 + ci2 / 4 * rh + 0.5); g.lineTo(left + pw, y0 + ci2 / 4 * rh + 0.5); g.stroke(); } });
+  var yp = y0 + rh + 4; g.drawImage(img, 0, 16, AIMSG.cols, 1, left, yp, pw, stripH); g.fillStyle = muted; g.fillText('pilot', left - 5, yp + stripH - 1);
+  var yq = yp + stripH + 4; g.drawImage(img, 0, 17, AIMSG.cols, 1, left, yq, pw, stripH); g.fillText('floor', left - 5, yq + stripH - 1);
+  g.textAlign = 'left';
+  var ty = yq + stripH + 4, dec = AIMSG.dec;
+  g.font = '500 11px ' + fM;
+  if (dec) { // the recovered text beneath each frame span
+    var T = band.symbolSec, fsec = (19 + utf8len(dec.text)) * T;
+    for (var t0 = dec.offset; t0 < span; t0 += fsec) {
+      var x0 = left + Math.max(0, t0) / span * pw, x1 = left + Math.min(span, t0 + fsec) / span * pw;
+      g.fillStyle = acc; g.fillRect(x0, ty, 1, textH - 8); g.fillRect(Math.max(x0, x1 - 1), ty, 1, textH - 8); g.fillRect(x0, ty + textH - 9, x1 - x0, 1);
+      var label = '“' + dec.text + '”', maxW = x1 - x0 - 8;
+      while (g.measureText(label).width > maxW && label.length > 2) label = label.slice(0, -2) + '…';
+      if (maxW > 14) { g.fillStyle = fg; g.textAlign = 'center'; g.fillText(label, (x0 + x1) / 2, ty + 12); g.textAlign = 'left'; }
+    }
+  } else { g.fillStyle = muted; g.fillText(S.aiMsg ? 'press Decode to read the hidden message back' : 'each symbol lights one tone per channel — Embed writes, Decode reads', left, ty + 12); }
+  g.fillStyle = muted; g.font = '10px ' + fM;
+  for (var tt = 0; tt <= span - 2; tt += 5) { var tx = left + tt / span * pw; g.fillText(fmt(tt, 0), tx + 2, h - 4); g.fillRect(tx, h - 14, 1, 3); }
+  var ph2 = currentPos(); if (ph2 <= span) { g.fillStyle = acc; g.fillRect(left + ph2 / span * pw - 0.75, y0 - 2, 1.5, rh + 2 * (stripH + 4) + 4); }
+}
+function aimsgBusyUI(b) { aimsgRunning = b; $('aimsgFile').disabled = b; enableUI(); }
+function aimsgShow(r, src) {
+  var el = $('aimsgResult'); el.innerHTML = '';
+  var d = document.createElement('div'); d.className = 'result ' + (r ? 'ok' : 'no');
+  var t1 = document.createElement('div'); t1.style.fontWeight = '600';
+  t1.textContent = r ? 'Hidden message: “' + r.text + '”' : 'No hidden message found';
+  var t2 = document.createElement('div'); t2.className = 'mono muted'; t2.style.fontSize = '12px';
+  t2.textContent = r ? src + ' · found at ' + fmt(r.offset) + ' · margin ' + r.score.toFixed(2) + ' · ' + r.reps + (r.reps > 1 ? ' repetitions combined' : ' repetition')
+    : src + ' — the band is empty, or a lossy step (MP3, AAC, Bluetooth) erased it.';
+  d.appendChild(t1); d.appendChild(t2); el.appendChild(d);
+}
+function aimsgRun(mono, sr, ofSong, src) {
+  aimsgBusyUI(true); status('Listening for a hidden message…', 0.5);
+  return run('aiDecode', { mono: mono, sr: sr }, [mono.buffer]).then(function (r) {
+    aimsgShow(r, src);
+    if (ofSong) { AIMSG.dec = r; drawAimsg(); }
+    status(r ? 'Message recovered.' : 'No hidden message found.', 0);
+  }).catch(function (e) { toast('Decode failed: ' + e.message); status('Ready', 0); })
+    .then(function () { aimsgBusyUI(false); });
+}
 function drawAll() { if (VID.view === 'synths') return; // the deck and studio are hidden; setView redraws on the way back
-  if (typeof drawVideo === 'function' && VID.view === 'video') drawVideo(); drawSpace(); drawMotionTl(); drawOverview(); drawZoom(); drawTimeline(); drawSpec(); drawBands(); drawStruct(); drawEq(true); drawFp(); drawAiv(); drawMeter(); updateTime(); }
+  if (typeof drawVideo === 'function' && VID.view === 'video') drawVideo(); drawSpace(); drawMotionTl(); drawOverview(); drawZoom(); drawTimeline(); drawSpec(); drawBands(); drawStruct(); drawEq(true); drawFp(); drawAiv(); drawAimsg(); drawMeter(); updateTime(); }
 function updateTime() {
   var t = currentPos(); $('timeNow').textContent = fmt(t);
   if (!S.song) return;
@@ -1141,7 +1257,7 @@ function tick() {
     updateTime(); drawZoom(); drawOverview(); drawMeter(); drawVideo();
     if (VID.view === 'studio') { drawTimeline(); drawSpace(); }
     if (fr % 6 === 0) drawMotionTl();
-    if (fr % 2 === 0 && VID.view === 'studio') drawAiv();
+    if (fr % 2 === 0 && VID.view === 'studio') { drawAiv(); drawAimsg(); }
     if (++fr % 6 === 0) { drawSpec(); drawBands(); drawEq(false); drawFp(); }
     if (S.playing) { var ri = regionAt(currentPos()); if (ri !== S.sel && !S.loop && followRegion) { S.sel = ri; renderRack(); } }
     raf = requestAnimationFrame(loop);
@@ -1385,6 +1501,39 @@ $('aiGpu').onchange = function () { $('aiEstimate').textContent = aiEstimate(); 
 $('stemIn').onchange = function (e) { importStems(e.target.files); e.target.value = ''; };
 $('eqSrc').onchange = function () { eqSel = null; drawEq(true); renderEqCtrl(); };
 $('eqN').onchange = function () { drawEq(true); };
+$('aimsgEmbed').onclick = function () {
+  if (!S.song || aimsgRunning) return;
+  var text = $('aimsgIn').value;
+  if (!text) { toast('Type a message to hide first.'); return; }
+  var layer = DSP.aiEncode(text, S.song.orig.length, S.song.sr);
+  if (!layer) { toast('Message too long (over 192 UTF-8 bytes) or the sample rate is too low.'); return; }
+  var had = S.aiMsg, old = had ? DSP.aiEncode(had, S.song.orig.length, S.song.sr) : null; // aiEncode is deterministic: the old layer subtracts back out
+  var L = S.song.orig.getChannelData(0), R = S.song.orig.getChannelData(1), M = S.song.mono, i, d;
+  for (i = 0; i < layer.length; i++) { d = layer[i] - (old ? old[i] : 0); L[i] += d; R[i] += d; M[i] += d; }
+  S.aiMsg = text;
+  S.peaks.orig = peaksOf(S.song.orig); S.wc = waveColors(S.song.orig); ovImg = null; AIV.key = ''; // the song's samples changed: every cached view recomputes
+  AIMSG.key = ''; AIMSG.img = null; AIMSG.dec = null;
+  var reps = Math.floor(S.song.orig.length / ((19 + utf8len(text)) * Math.round(0.04 * S.song.sr)));
+  toast(reps < 1 ? 'Embedded, but the song is too short for even one full frame of this message.'
+    : (had ? 'Replaced the hidden message. The new one fits ' : 'Hidden. The message fits ') + reps + ' time' + (reps === 1 ? '' : 's') + ' across the song, inaudibly.');
+  drawAll();
+};
+$('aimsgDecode').onclick = function () {
+  if (!S.song || aimsgRunning) return;
+  var L = S.song.orig.getChannelData(0), R = S.song.orig.getChannelData(1), m = new Float32Array(L.length);
+  for (var i = 0; i < m.length; i++) m[i] = 0.5 * (L[i] + R[i]); // a fresh copy: the buffer is transferred to the worker, orig stays intact
+  aimsgRun(m, S.song.sr, true, 'this song');
+};
+$('aimsgFile').onchange = function (e) {
+  var f = e.target.files[0]; e.target.value = ''; if (!f || aimsgRunning) return;
+  aimsgBusyUI(true); // claim the slot before the async file decode, or a song decode can race it
+  status('Decoding ' + f.name + '…', 0.2);
+  decodeFile(f).then(function (buf) {
+    var L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L, m = new Float32Array(buf.length);
+    for (var i = 0; i < m.length; i++) m[i] = 0.5 * (L[i] + R[i]);
+    return aimsgRun(m, buf.sampleRate, false, f.name);
+  }).catch(function (err) { status(err.message, 0); aimsgBusyUI(false); });
+};
 document.querySelectorAll('.tabs button').forEach(function (b) {
   b.onclick = function () {
     document.querySelectorAll('.tabs button').forEach(function (x) { x.classList.toggle('on', x === b); });

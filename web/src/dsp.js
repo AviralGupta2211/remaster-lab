@@ -449,7 +449,210 @@ var DSP = (function () {
     return { tokens: tok, codebook: C2, K: K };
   }
 
-  return { melBank: melBank, tokenize: tokenize, getFFT: getFFT, hann: hann, analyze: analyze, separate: separate, fingerprint: fingerprint, partials: partials, BANDS: BANDS, FP_SR: FP_SR };
+  // ---------- AI message layer: quad-channel 4-FSK at 17.8-19.15 kHz, CPFSK encode, repetition + soft combining ----------
+  var AI_SYNC = [0xA9, 0x4C, 0x7E, 0x12, 0xD3, 0x66, 0x0F, 0xB8, 0x91, 0x5A, 0x3C, 0xE7];
+  var AI_T = 0.040, AI_WIN = 0.032, AI_TRIM = 0.004, AI_MAXL = 192, AI_PILOT = 17650;
+  var AI_AMP = Math.pow(10, -36 / 20) * Math.sqrt(2 / 5); // 5 tones at once: layer RMS -36 dBFS
+  var AI_GATE_ABS = 0.2, AI_GATE_REL = 0.2; // presence gate; no-message/lowpassed beds peak at P<=-0.03, margin<=0.09; a real layer gives P~0.74, margin~1.08
+  function aiF(c, m) { return 17800 + 400 * c + 50 * m; }
+  function utf8enc(s) {
+    var out = [], i, c, c2;
+    for (i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.length) { c2 = s.charCodeAt(i + 1); if (c2 >= 0xDC00 && c2 < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00); i++; } }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return out;
+  }
+  function utf8dec(b) {
+    var s = '', i = 0, c;
+    while (i < b.length) {
+      c = b[i++];
+      if (c >= 0xF0) { c = (((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63)) - 0x10000; s += String.fromCharCode(0xD800 + (c >> 10), 0xDC00 + (c & 1023)); }
+      else if (c >= 0xE0) s += String.fromCharCode(((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63));
+      else if (c >= 0xC0) s += String.fromCharCode(((c & 31) << 6) | (b[i++] & 63));
+      else s += String.fromCharCode(c);
+    }
+    return s;
+  }
+  function crc8(bytes) { // CRC-8/SMBUS: poly 0x07, init 0, no reflection
+    var c = 0, i, b;
+    for (i = 0; i < bytes.length; i++) { c ^= bytes[i]; for (b = 0; b < 8; b++) c = (c & 0x80) ? ((c << 1) ^ 0x07) & 0xFF : (c << 1) & 0xFF; }
+    return c;
+  }
+  function crc32(bytes) { // IEEE reflected
+    var c = 0xFFFFFFFF, i, b;
+    for (i = 0; i < bytes.length; i++) { c ^= bytes[i]; for (b = 0; b < 8; b++) c = (c >>> 1) ^ (0xEDB88320 & -(c & 1)); }
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function aiFrame(pay) {
+    var f = AI_SYNC.slice(), L = pay.length, i;
+    f.push(0xA5, L, crc8([0xA5, L]));
+    for (i = 0; i < L; i++) f.push(pay[i]);
+    var c = crc32(f.slice(12));
+    f.push((c >>> 24) & 255, (c >>> 16) & 255, (c >>> 8) & 255, c & 255);
+    return f;
+  }
+  function aiBand(sr) {
+    if (sr < 39200) return null;
+    var tones = new Float64Array(16), i;
+    for (i = 0; i < 16; i++) tones[i] = aiF(i >> 2, i & 3);
+    return { pilot: AI_PILOT, tones: tones, probes: new Float64Array([18075, 18475, 18875]), symbolSec: AI_T, winSec: AI_WIN };
+  }
+  function aiEncode(text, nSamples, sr) {
+    if (sr < 39200) return null;
+    var pay = utf8enc(String(text == null ? '' : text));
+    if (!pay.length || pay.length > AI_MAXL) return null;
+    var frame = aiFrame(pay), fS = frame.length, sym = Math.round(AI_T * sr);
+    var out = new Float32Array(nSamples), tw = 2 * Math.PI / sr, pw = tw * AI_PILOT;
+    var ph = [0, 0, 0, 0, 0], w = [0, 0, 0, 0], s = -1, n, c, si, v;
+    for (n = 0; n < nSamples; n++) {
+      si = ((n / sym) | 0) % fS;
+      if (si !== s) { s = si; var by = frame[si]; for (c = 0; c < 4; c++) w[c] = tw * aiF(c, (by >> (2 * c)) & 3); }
+      v = Math.sin(ph[4]); ph[4] += pw; // only the increment changes at boundaries: continuous phase
+      for (c = 0; c < 4; c++) { v += Math.sin(ph[c]); ph[c] += w[c]; }
+      out[n] = AI_AMP * v;
+    }
+    var fade = Math.round(0.005 * sr), g;
+    for (n = 0; n < fade && n < nSamples; n++) { g = 0.5 - 0.5 * Math.cos(Math.PI * n / fade); out[n] *= g; out[nSamples - 1 - n] *= g; }
+    return out;
+  }
+  function aiDecode(samples, sr) {
+    if (!samples || sr < 39200) return null;
+    var sym = Math.round(AI_T * sr), N = Math.round(AI_WIN * sr), d4 = Math.round(AI_TRIM * sr), len = samples.length;
+    if (len - 19 * sym <= 0) return null;
+    var w = hann(N), wr = new Float64Array(16), wi = new Float64Array(16), k, s, c, q, i;
+    for (k = 0; k < 16; k++) { var fw = 2 * Math.PI * aiF(k >> 2, k & 3) / sr; wr[k] = Math.cos(fw); wi[k] = Math.sin(fw); }
+    var re = new Float64Array(16), im = new Float64Array(16), cr = new Float64Array(16), ci = new Float64Array(16), m16 = new Float64Array(16);
+    function mags(start) { // the 16 Hann-windowed single-bin DFT magnitudes over x[start..start+N)
+      var i2, v, t2;
+      for (k = 0; k < 16; k++) { re[k] = 0; im[k] = 0; cr[k] = 1; ci[k] = 0; }
+      for (i2 = 0; i2 < N; i2++) {
+        v = w[i2] * samples[start + i2];
+        for (k = 0; k < 16; k++) { re[k] += v * cr[k]; im[k] += v * ci[k]; t2 = cr[k] * wr[k] - ci[k] * wi[k]; ci[k] = cr[k] * wi[k] + ci[k] * wr[k]; cr[k] = t2; }
+      }
+      for (k = 0; k < 16; k++) m16[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+      return m16;
+    }
+    function scoreAt(t) { // gain-invariant sync score over the 12 sync symbols
+      if (t < 0 || t + 11 * sym + d4 + N > len) return -1;
+      var sum = 0, m, by, e, b, mx, tot;
+      for (s = 0; s < 12; s++) {
+        m = mags(t + s * sym + d4); by = AI_SYNC[s];
+        for (c = 0; c < 4; c++) {
+          e = (by >> (2 * c)) & 3; b = c * 4; tot = m[b] + m[b + 1] + m[b + 2] + m[b + 3]; mx = -1;
+          for (q = 0; q < 4; q++) if (q !== e && m[b + q] > mx) mx = m[b + q];
+          sum += (m[b + e] - mx) / (tot + 1e-12);
+        }
+      }
+      return sum / 48;
+    }
+    // coarse sync on a grid of shared windows (hop = T/4): every candidate's sync windows land on grid points
+    var hop = Math.round(sym / 4), maxF = (19 + AI_MAXL) * sym;
+    var kMax = Math.floor(Math.min(len - 19 * sym, 2 * maxF + sr) / hop);
+    var sOff = []; for (s = 0; s < 12; s++) sOff.push(Math.round(s * sym / hop));
+    var jMax = kMax + sOff[11];
+    var g1v = new Float64Array((jMax + 1) * 4), g2v = new Float64Array((jMax + 1) * 4), g1i = new Int8Array((jMax + 1) * 4), gm = new Float32Array((jMax + 1) * 16), gtot = new Float64Array((jMax + 1) * 4);
+    for (var j = 0; j <= jMax; j++) {
+      var st = j * hop + d4; if (st + N > len) { jMax = j - 1; break; }
+      var m = mags(st);
+      for (c = 0; c < 4; c++) {
+        var b2 = c * 4, m1 = -1, m2 = -1, mi = 0, tt = 0;
+        for (q = 0; q < 4; q++) { var v2 = m[b2 + q]; gm[j * 16 + b2 + q] = v2; tt += v2; if (v2 > m1) { m2 = m1; m1 = v2; mi = q; } else if (v2 > m2) m2 = v2; }
+        g1v[j * 4 + c] = m1; g2v[j * 4 + c] = m2; g1i[j * 4 + c] = mi; gtot[j * 4 + c] = tt;
+      }
+    }
+    var scores = new Float64Array(kMax + 1), kk;
+    for (kk = 0; kk <= kMax; kk++) {
+      var sum2 = 0;
+      for (s = 0; s < 12; s++) {
+        var jj = kk + sOff[s], by2 = AI_SYNC[s];
+        if (jj > jMax) { sum2 = -48; break; }
+        for (c = 0; c < 4; c++) {
+          var e2 = (by2 >> (2 * c)) & 3, gi = jj * 4 + c, me = gm[jj * 16 + c * 4 + e2];
+          sum2 += (me - (e2 === g1i[gi] ? g2v[gi] : g1v[gi])) / (gtot[gi] + 1e-12);
+        }
+      }
+      scores[kk] = sum2 / 48;
+    }
+    var P = -1, med, sorted = [];
+    for (kk = 0; kk <= kMax; kk++) { if (scores[kk] > P) P = scores[kk]; sorted.push(scores[kk]); }
+    sorted.sort(function (a, b) { return a - b; });
+    med = sorted[sorted.length >> 1];
+    if (P < AI_GATE_ABS || P < med + AI_GATE_REL) return null;
+    var order = []; for (kk = 0; kk <= kMax; kk++) order.push(kk);
+    order.sort(function (a, b) { return scores[b] - scores[a]; });
+    var peaks = [];
+    for (i = 0; i < order.length && peaks.length < 3; i++) {
+      var ok = true;
+      for (q = 0; q < peaks.length; q++) if (Math.abs(order[i] - peaks[q]) * hop < 19 * sym) { ok = false; break; }
+      if (ok) peaks.push(order[i]);
+    }
+    var dlt = Math.round(0.00125 * sr), nud = Math.round(0.0003 * sr);
+    function fineSync(tc, span) {
+      var bt = tc, bs = -2, t;
+      for (t = tc - span; t <= tc + span; t += dlt) { var sc = scoreAt(t); if (sc > bs) { bs = sc; bt = t; } }
+      return bt;
+    }
+    function demodByte(t) {
+      var m = mags(t + d4), by = 0;
+      for (c = 0; c < 4; c++) { var b3 = c * 4, bi = 0, bv = -1; for (q = 0; q < 4; q++) if (m[b3 + q] > bv) { bv = m[b3 + q]; bi = q; } by |= bi << (2 * c); }
+      return by;
+    }
+    function demodFrame(t, fS, acc) { // early-late gated symbol clock; accumulates magnitudes, returns mean margin
+      var pos = t, keep = new Float64Array(16), sumM = 0, nM = 0, oi, off;
+      for (s = 0; s < fS; s++) {
+        var bOff = 0, bMar = -1e9, got = false;
+        for (oi = -1; oi <= 1; oi++) {
+          off = oi * dlt; var st2 = Math.round(pos) + off + d4;
+          if (st2 < 0 || st2 + N > len) continue;
+          var m = mags(st2), mar = 0;
+          for (c = 0; c < 4; c++) {
+            var b4 = c * 4, m1 = -1, m2 = -1;
+            for (q = 0; q < 4; q++) { var v3 = m[b4 + q]; if (v3 > m1) { m2 = m1; m1 = v3; } else if (v3 > m2) m2 = v3; }
+            mar += (m1 - m2) / (m1 + m2 + 1e-12);
+          }
+          if (mar > bMar) { bMar = mar; bOff = off; keep.set(m); got = true; }
+        }
+        if (got) { for (q = 0; q < 16; q++) acc[s * 16 + q] += keep[q]; sumM += bMar / 4; nM++; }
+        if (bOff) pos += bOff > 0 ? nud : -nud;
+        pos += sym;
+      }
+      return nM ? sumM / nM : 0;
+    }
+    function accBytes(acc, fS) {
+      var out = [], by;
+      for (s = 0; s < fS; s++) {
+        by = 0;
+        for (c = 0; c < 4; c++) { var b5 = s * 16 + c * 4, bi = 0, bv = -1; for (q = 0; q < 4; q++) if (acc[b5 + q] > bv) { bv = acc[b5 + q]; bi = q; } by |= bi << (2 * c); }
+        out.push(by);
+      }
+      return out;
+    }
+    for (i = 0; i < peaks.length; i++) {
+      var t0 = fineSync(peaks[i] * hop, hop); // coarse is within T/4: fine at 1.25 ms steps
+      var b0 = demodByte(t0 + 12 * sym), L = demodByte(t0 + 13 * sym), b2h = demodByte(t0 + 14 * sym);
+      if (b0 !== 0xA5 || L < 1 || L > AI_MAXL || b2h !== crc8([0xA5, L])) continue;
+      var fS = 19 + L, fSamp = fS * sym, acc = new Float64Array(fS * 16), r, scoreM = 0;
+      for (r = 0; t0 + (r + 1) * fSamp <= len; r++) {
+        var tr = r ? fineSync(t0 + r * fSamp, 2 * sym) : t0;
+        scoreM = demodFrame(tr, fS, acc);
+        var bytes = accBytes(acc, fS);
+        if (bytes[12] === 0xA5 && bytes[13] === L && bytes[14] === crc8([0xA5, L])) {
+          var cx = crc32(bytes.slice(12, 15 + L));
+          if (bytes[15 + L] === ((cx >>> 24) & 255) && bytes[16 + L] === ((cx >>> 16) & 255) && bytes[17 + L] === ((cx >>> 8) & 255) && bytes[18 + L] === (cx & 255))
+            return { text: utf8dec(bytes.slice(15, 15 + L)), offset: t0 / sr, score: scoreM, reps: r + 1 };
+        }
+      }
+      // header locked but no repetition fit or passed CRC-32: a later peak may hold a full frame
+    }
+    return null;
+  }
+
+  return { melBank: melBank, tokenize: tokenize, getFFT: getFFT, hann: hann, analyze: analyze, separate: separate, fingerprint: fingerprint, partials: partials, BANDS: BANDS, FP_SR: FP_SR, aiEncode: aiEncode, aiDecode: aiDecode, aiBand: aiBand };
 })();
 
 if (typeof self !== 'undefined' && typeof window === 'undefined' && typeof module === 'undefined') {
@@ -468,6 +671,8 @@ if (typeof self !== 'undefined' && typeof window === 'undefined' && typeof modul
       } else if (d.type === 'fingerprint') {
         var f = DSP.fingerprint(d.mono, d.sr);
         self.postMessage({ id: id, result: f }, [f.hashes.buffer, f.times.buffer, f.peakT.buffer, f.peakF.buffer]);
+      } else if (d.type === 'aiDecode') {
+        self.postMessage({ id: id, result: DSP.aiDecode(d.mono, d.sr) });
       }
     } catch (err) { self.postMessage({ id: id, error: String(err && err.message || err) }); }
   };
