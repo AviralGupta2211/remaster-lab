@@ -43,6 +43,14 @@ X(m, k) = Σ_n x[n + mH] · w[n] · e^(−i2πkn/N)
 
 The Video view reads these through `dynAt(t)`: tension closes a vignette and sends sparks up the frame, the last four beats of a build into a drop are counted down, the half-beat before the drop goes black, and the drop flashes (softer with reduced motion), shakes and sends a shockwave. The Stage uses the same events for its blackout, blinders, strobe burst and pyro.
 
+## AI view
+
+A teaching view in the analysis panel: the song as a model is given it. It is computed in the page, in slices, the first time the tab is opened and again when the stems change.
+
+1. **Input**: mono at half the sample rate, 1024-sample Hann frames, 512 hop, 64 mel bands (30 Hz to 11 kHz), dB over 70 dB. The window shown is 7.8 s, the chunk HTDemucs processes at a time.
+2. **Ownership**: for every band and frame, each stem's mel power over the sum across stems. Shown as a colour blend, or one stem at a time. With the built-in split these are the real masks; with HTDemucs they are effective masks measured from its output.
+3. **Tokens**: `DSP.tokenize` runs k-means (48 centres, farthest-point start, up to 12 passes) on frames averaged four at a time, and sorts the centres dark to bright. The plot under the strip shows the current centre against the real frame, which is the detail a token leaves out. Real neural codecs learn their codebooks from large libraries and stack several codes per step; this one only illustrates the idea.
+
 ## Fingerprinting
 
 Mono, resampled to 11 025 Hz, STFT 1024/256. A bin is a peak if it is the maximum within ±6 frames and ±12 bins; the 25 loudest per second are kept. Each anchor pairs with up to 6 later peaks within 63 frames and 120 bins: `hash = f1 << 15 | f2 << 6 | Δt`. Lookup builds a histogram of `t_song − t_clip` per song; a match needs at least 12 aligned votes and twice the runner-up.

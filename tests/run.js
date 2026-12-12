@@ -155,5 +155,19 @@ test('FM feedback spectrum: Bessel J matches known values', () => {
   assert(Math.abs(SY.besselJ(0, 1) - 0.7651977) < 1e-5 && Math.abs(SY.besselJ(1, 2) - 0.5767248) < 1e-5 && Math.abs(SY.besselJ(3, 5) - 0.3648312) < 1e-5);
 });
 
+test('mel bands: a 1 kHz tone lands in the band centred nearest 1 kHz', () => {
+  const N = 1024, bank = DSP.melBank(22050, N, 64, 30, 11000), P = new Float32Array(N / 2 + 1); P[Math.round(1000 / 22050 * N)] = 1;
+  const e = bank.map(b => b.bins.reduce((a, k, i) => a + P[k] * b.wts[i], 0)), top = e.indexOf(Math.max(...e));
+  assert(Math.abs(bank[top].hz - 1000) < 80, 'band ' + bank[top].hz); assert(bank[10].hz - bank[9].hz < bank[60].hz - bank[59].hz, 'bands widen with pitch');
+});
+test('toy tokenizer: the same sound gets the same token, different sounds different ones', () => {
+  const dims = 8, n = 60, X = new Float32Array(n * dims), R3 = rnd(5);
+  for (let i = 0; i < n; i++) { const kind = i % 3; for (let d = 0; d < dims; d++) X[i * dims + d] = (kind === 0 ? (d < 3) : kind === 1 ? (d >= 5) : 0.5) + 0.02 * R3(); }
+  const r = DSP.tokenize(X, n, dims, 3);
+  for (let i = 3; i < n; i++) assert(r.tokens[i] === r.tokens[i - 3], 'repeat at ' + i);
+  assert(new Set([r.tokens[0], r.tokens[1], r.tokens[2]]).size === 3, 'three sounds, three tokens');
+  assert(r.tokens[0] < r.tokens[1], 'dark sounds get lower numbers than bright ones');
+});
+
 console.log(failed ? `\n${failed} test(s) failed` : '\nall tests passed');
 process.exit(failed ? 1 : 0);

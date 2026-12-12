@@ -409,7 +409,47 @@ var DSP = (function () {
     return res;
   }
 
-  return { getFFT: getFFT, hann: hann, analyze: analyze, separate: separate, fingerprint: fingerprint, partials: partials, BANDS: BANDS, FP_SR: FP_SR };
+  // ---------- what an AI model is given: mel bands and tokens ----------
+  // Triangular filters spaced evenly on the mel scale (fine in the lows and mids, coarse up top, like the ear).
+  // Returns, per band, the FFT bins it reads and their weights.
+  function melBank(sr, N, nMel, fmin, fmax) {
+    function mel(f) { return 2595 * Math.log10(1 + f / 700); } function hz(m) { return 700 * (Math.pow(10, m / 2595) - 1); }
+    var m0 = mel(fmin), m1 = mel(Math.min(fmax, sr / 2)), edges = [], bank = [];
+    for (var i = 0; i < nMel + 2; i++) edges.push(hz(m0 + (m1 - m0) * i / (nMel + 1)) / sr * N);
+    for (var b = 0; b < nMel; b++) {
+      var lo = edges[b], c = edges[b + 1], hi = edges[b + 2], bins = [], wts = [];
+      for (var k = Math.max(1, Math.floor(lo)); k <= Math.min(N / 2, Math.ceil(hi)); k++) { var w = k <= c ? (k - lo) / (c - lo || 1) : (hi - k) / (hi - c || 1); if (w > 0) { bins.push(k); wts.push(w); } }
+      if (!bins.length) { bins.push(Math.max(1, Math.min(N / 2, Math.round(c)))); wts.push(1); }
+      bank.push({ bins: bins, wts: wts, hz: c * sr / N });
+    }
+    return bank;
+  }
+  // A toy version of a neural audio codec's codebook: k-means over the song's own frames. Each frame becomes the
+  // number of its nearest "sound word". Codes are sorted dark to bright so neighbouring numbers sound alike.
+  function tokenize(X, n, dims, K) {
+    K = Math.min(K, n); var C = new Float32Array(K * dims), tok = new Uint8Array(n), i, j, k, d;
+    function dist(a, c) { var s = 0, ao = a * dims, co = c * dims; for (var d = 0; d < dims; d++) { var v = X[ao + d] - C[co + d]; s += v * v; } return s; }
+    // farthest-point start (deterministic): first the average frame's nearest, then whichever frame is worst served
+    var best = new Float32Array(n).fill(Infinity), pick = 0;
+    for (k = 0; k < K; k++) {
+      for (d = 0; d < dims; d++) C[k * dims + d] = X[pick * dims + d];
+      var far = -1, fi = 0; for (i = 0; i < n; i++) { var dd = dist(i, k); if (dd < best[i]) best[i] = dd; if (best[i] > far) { far = best[i]; fi = i; } }
+      pick = fi;
+    }
+    for (var it = 0; it < 12; it++) {
+      var sum = new Float32Array(K * dims), cnt = new Uint32Array(K), moved = 0;
+      for (i = 0; i < n; i++) { var bk = 0, bd = Infinity; for (k = 0; k < K; k++) { dd = dist(i, k); if (dd < bd) { bd = dd; bk = k; } } if (tok[i] !== bk) moved++; tok[i] = bk; cnt[bk]++; for (d = 0; d < dims; d++) sum[bk * dims + d] += X[i * dims + d]; }
+      for (k = 0; k < K; k++) if (cnt[k]) for (d = 0; d < dims; d++) C[k * dims + d] = sum[k * dims + d] / cnt[k];
+      if (it && !moved) break;
+    }
+    var order = []; for (k = 0; k < K; k++) { var num = 0, den = 1e-9; for (d = 0; d < dims; d++) { num += d * C[k * dims + d]; den += C[k * dims + d]; } order.push([num / den, k]); }
+    order.sort(function (a, b) { return a[0] - b[0]; });
+    var remap = new Uint8Array(K), C2 = new Float32Array(K * dims); order.forEach(function (o, r) { remap[o[1]] = r; C2.set(C.subarray(o[1] * dims, (o[1] + 1) * dims), r * dims); });
+    for (i = 0; i < n; i++) tok[i] = remap[tok[i]];
+    return { tokens: tok, codebook: C2, K: K };
+  }
+
+  return { melBank: melBank, tokenize: tokenize, getFFT: getFFT, hann: hann, analyze: analyze, separate: separate, fingerprint: fingerprint, partials: partials, BANDS: BANDS, FP_SR: FP_SR };
 })();
 
 if (typeof self !== 'undefined' && typeof window === 'undefined' && typeof module === 'undefined') {

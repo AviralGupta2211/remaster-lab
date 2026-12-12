@@ -1008,8 +1008,122 @@ function drawMeter() {
   }
   g.globalAlpha = 1;
 }
+// ---------- AI view: the song the way a model is given it ----------
+// 1. mel spectrogram (64 bands, the 7.8 s chunk HTDemucs works on), 2. which stem owns each point of sound
+// (each stem's share of the energy per band and moment), 3. the song as tokens from a 48-word toy codebook.
+var AIV = { key: '', busy: false, prog: 0, show: 'all', imgs: {}, M: 64, K: 48, CHUNK: 7.8 };
+function aivKey() { return S.song ? S.song.title + '|' + S.song.duration + '|' + (S.song.stems ? S.song.stemSource : '-') : ''; }
+function aivCompute() {
+  var key = aivKey(); if (!S.song || AIV.busy || AIV.key === key) return;
+  AIV.busy = true; AIV.prog = 0; AIV.ready = false;
+  var song = S.song, buf = song.orig, N = 1024, H = 512, M = AIV.M, sr2 = buf.sampleRate / 2, len2 = Math.floor(buf.length / 2), F = Math.max(1, Math.floor((len2 - N) / H) + 1);
+  var bank = DSP.melBank(sr2, N, M, 30, 11000), fft = DSP.getFFT(N), w = DSP.hann(N), re = new Float64Array(N), im = new Float64Array(N), pw = new Float32Array(N / 2 + 1);
+  var stems = song.stems ? STEMS : [], melF = new Float32Array(F * M), share = {}, tmp = {}, sum = new Float32Array(M);
+  stems.forEach(function (s) { share[s] = new Uint8Array(F * M); tmp[s] = new Float32Array(M); });
+  function melOf(b, f, out) { // half-rate mono (pairs of samples averaged), one frame -> mel band powers
+    var L = b.getChannelData(0), R = b.numberOfChannels > 1 ? b.getChannelData(1) : L, o = f * H * 2;
+    for (var i = 0; i < N; i++) { var j = o + 2 * i; re[i] = 0.25 * (L[j] + L[j + 1] + R[j] + R[j + 1]) * w[i]; im[i] = 0; }
+    fft.transform(re, im, false);
+    for (var k = 0; k <= N / 2; k++) pw[k] = re[k] * re[k] + im[k] * im[k];
+    for (var m = 0; m < M; m++) { var bb = bank[m], acc = 0; for (var q = 0; q < bb.bins.length; q++) acc += pw[bb.bins[q]] * bb.wts[q]; out[m] = acc; }
+  }
+  var f = 0, row = new Float32Array(M);
+  (function slice() {
+    if (S.song !== song) { AIV.busy = false; return; } // another song was opened meanwhile
+    var end = Math.min(F, f + 160);
+    for (; f < end; f++) {
+      melOf(buf, f, row); for (var m = 0; m < M; m++) melF[f * M + m] = 10 * Math.log10(row[m] + 1e-12);
+      if (stems.length) {
+        sum.fill(1e-12); stems.forEach(function (s) { melOf(song.stems[s], f, tmp[s]); for (var m = 0; m < M; m++) sum[m] += tmp[s][m]; });
+        stems.forEach(function (s) { for (var m = 0; m < M; m++) share[s][f * M + m] = Math.round(255 * tmp[s][m] / sum[m]); });
+      }
+    }
+    AIV.prog = f / F; drawAiv();
+    if (f < F) { setTimeout(slice, 0); return; }
+    var mx = -1e9, i; for (i = 0; i < melF.length; i++) if (melF[i] > mx) mx = melF[i];
+    var mel = new Uint8Array(F * M); for (i = 0; i < melF.length; i++) mel[i] = Math.max(0, Math.min(255, Math.round((melF[i] - mx + 70) / 70 * 255)));
+    // tokens: about 10 a second
+    var G = 4, n = Math.max(1, Math.floor(F / G)), X = new Float32Array(n * M);
+    for (i = 0; i < n; i++) for (var m2 = 0; m2 < M; m2++) { var a = 0; for (var g = 0; g < G; g++) a += mel[(i * G + g) * M + m2]; X[i * M + m2] = a / G / 255; }
+    var tk = DSP.tokenize(X, n, M, AIV.K);
+    AIV.F = F; AIV.fps = sr2 / H; AIV.mel = mel; AIV.share = share; AIV.hasStems = stems.length > 0; AIV.bank = bank;
+    AIV.tok = tk.tokens; AIV.code = tk.codebook; AIV.K2 = tk.K; AIV.tokRate = AIV.fps / G; AIV.X = X;
+    AIV.imgs = {}; AIV.key = key; AIV.busy = false; AIV.ready = true; AIV.source = song.stemSource || ''; drawAiv();
+  })();
+}
+function rgbOf(c) { if (c[0] === '#') { if (c.length === 4) c = '#' + c[1] + c[1] + c[2] + c[2] + c[3] + c[3]; var v = parseInt(c.slice(1), 16); return [v >> 16 & 255, v >> 8 & 255, v & 255]; } var m = c.match(/[\d.]+/g); return m ? m.slice(0, 3).map(Number) : [0, 0, 0]; }
+function aivImage(kind) { // 'mel', 'all' or a stem name -> an offscreen picture of the whole song, one column per frame
+  var theme = css('--panel-2') + css('--vocals'), id = kind + '|' + theme; if (AIV.imgs[id]) return AIV.imgs[id];
+  var F = AIV.F, M = AIV.M, W = Math.min(F, 16000), c = document.createElement('canvas'); c.width = W; c.height = M;
+  var g = c.getContext('2d'), im = g.createImageData(W, M), d = im.data, bg = rgbOf(css('--panel-2')), lut = kind === 'mel' ? spectroColor() : null;
+  var cols = STEMS.map(function (s) { return rgbOf(css('--' + s)); });
+  for (var x = 0; x < W; x++) {
+    var f = Math.min(F - 1, Math.floor(x * F / W));
+    for (var m = 0; m < M; m++) {
+      var v = AIV.mel[f * M + m], o = ((M - 1 - m) * W + x) * 4, r, gg, b;
+      if (lut) { r = lut[v * 3]; gg = lut[v * 3 + 1]; b = lut[v * 3 + 2]; }
+      else {
+        var e = Math.pow(v / 255, 1.3), cr = 0, cg = 0, cb = 0;
+        var ws = 0;
+        for (var k = 0; k < STEMS.length; k++) { if (kind !== 'all' && STEMS[k] !== kind) continue; var sh = AIV.share[STEMS[k]][f * M + m] / 255; ws += sh; cr += cols[k][0] * sh; cg += cols[k][1] * sh; cb += cols[k][2] * sh; }
+        var q = e * Math.min(1, ws), dv = ws || 1; r = bg[0] + (cr / dv - bg[0]) * q; gg = bg[1] + (cg / dv - bg[1]) * q; b = bg[2] + (cb / dv - bg[2]) * q;
+      }
+      d[o] = r; d[o + 1] = gg; d[o + 2] = b; d[o + 3] = 255;
+    }
+  }
+  g.putImageData(im, 0, 0); return (AIV.imgs[id] = c);
+}
+function tokColor(k, K) { return 'hsl(' + Math.round(250 - 230 * k / Math.max(1, K - 1)) + ',70%,' + Math.round(38 + 22 * k / Math.max(1, K - 1)) + '%)'; }
+function drawAiv() {
+  var cv = $('aivCv'); if (!cv || !cv.offsetParent) return;
+  var o = setupCanvas(cv), g = o.g, w = o.w, h = o.h; g.clearRect(0, 0, w, h);
+  if (!S.song) { msg(g, w, h, ''); return; }
+  if (AIV.key !== aivKey() && !AIV.busy) aivCompute();
+  if (!AIV.ready || AIV.key !== aivKey()) { msg(g, w, h, 'Working out what the model sees… ' + Math.round(AIV.prog * 100) + '%'); return; }
+  var t = currentPos(), dur = S.song.duration, half = AIV.CHUNK / 2, left = 46, pw = w - left - 12, F = AIV.F, M = AIV.M;
+  var fD = css('--f-display'), fM = css('--f-mono'), muted = css('--muted'), fg = css('--fg'), acc = css('--accent');
+  function title(y, txt, right) { g.font = '600 11px ' + fD; g.fillStyle = muted; g.textAlign = 'left'; g.fillText(txt, left, y); if (right) { g.textAlign = 'right'; g.fillText(right, left + pw, y); g.textAlign = 'left'; } }
+  function strip(img, y, hh) { // the chunk around the playhead, cut out of the whole-song picture
+    g.fillStyle = css('--panel-2'); g.fillRect(left, y, pw, hh);
+    var t0 = t - half, t1 = t + half, c0 = Math.max(0, t0), c1 = Math.min(dur, t1); if (c1 <= c0) return;
+    var sx = c0 / dur * img.width, sw = Math.max(1, (c1 - c0) / dur * img.width), dx = left + (c0 - t0) / AIV.CHUNK * pw, dw = (c1 - c0) / AIV.CHUNK * pw;
+    g.imageSmoothingEnabled = true; g.drawImage(img, sx, 0, sw, M, dx, y, dw, hh);
+    g.fillStyle = muted; g.font = '10px ' + fM; g.textAlign = 'right';
+    [100, 500, 2000, 8000].forEach(function (hz) { var m = 0; while (m < M - 1 && AIV.bank[m].hz < hz) m++; var yy = y + hh - (m + 0.5) / M * hh; g.fillText(hz >= 1000 ? hz / 1000 + 'k' : hz, left - 6, yy + 3); });
+    g.textAlign = 'left'; g.fillStyle = acc; g.fillRect(left + pw / 2 - 0.75, y - 3, 1.5, hh + 6);
+  }
+  var y = 16, rowH = Math.max(90, Math.min(150, (h - 190) / 2));
+  // 1. what goes in
+  title(y, '1 · WHAT THE MODEL IS GIVEN: ' + M + ' MEL BANDS, ONE ' + AIV.CHUNK + ' s CHUNK', Math.round(AIV.fps * AIV.CHUNK) + ' frames × ' + M + ' numbers');
+  strip(aivImage('mel'), y + 8, rowH); y += rowH + 30;
+  // 2. who owns what
+  if (AIV.hasStems) {
+    var fi = Math.max(0, Math.min(F - 1, Math.round(t * AIV.fps))), tot = 0, part = STEMS.map(function (s) { var a = 0; for (var m = 0; m < M; m++) a += AIV.share[s][fi * M + m] * Math.pow(AIV.mel[fi * M + m] / 255, 3); tot += a; return a; });
+    title(y, '2 · HOW IT SPLITS: WHICH STEM OWNS EACH POINT OF SOUND', 'stems from ' + (AIV.source || 'the built-in split'));
+    strip(aivImage(AIV.show), y + 8, rowH);
+    var bx = left, by = y + rowH + 13; // right now: each stem's share
+    STEMS.forEach(function (s, k) { var ww = tot > 0 ? part[k] / tot * pw : 0; g.fillStyle = css('--' + s); g.fillRect(bx, by, ww, 7); if (ww > 62) { g.fillStyle = muted; g.font = '10px ' + fM; g.fillText(STEM_LABEL[s] + ' ' + Math.round(part[k] / tot * 100) + '%', bx + 2, by + 19); } bx += ww; });
+    y += rowH + 54;
+  } else { title(y, '2 · HOW IT SPLITS'); g.fillStyle = muted; g.font = '13px ' + css('--f-body'); g.fillText('Waiting for the stems…', left, y + 40); y += rowH + 54; }
+  // 3. tokens
+  var K = AIV.K2, n = AIV.tok.length, ti = Math.max(0, Math.min(n - 1, Math.floor(t * AIV.tokRate)));
+  title(y, '3 · AS TOKENS: THE SONG SPELLED WITH ' + K + ' "SOUND WORDS"', 'now: token ' + AIV.tok[ti] + ' · ' + AIV.tokRate.toFixed(1) + ' a second');
+  var sy = y + 8, sh2 = 14; // whole song
+  for (var px = 0; px < pw; px++) { g.fillStyle = tokColor(AIV.tok[Math.min(n - 1, Math.floor(px / pw * n))], K); g.fillRect(left + px, sy, 1.2, sh2); }
+  var wx0 = left + Math.max(0, t - half) / dur * pw, wx1 = left + Math.min(dur, t + half) / dur * pw; g.strokeStyle = fg; g.lineWidth = 1.5; g.strokeRect(wx0, sy - 2, Math.max(3, wx1 - wx0), sh2 + 4);
+  var cy = sy + sh2 + 10, ch = 26, i0 = Math.floor((t - half) * AIV.tokRate), i1 = Math.ceil((t + half) * AIV.tokRate), cw = pw / (AIV.CHUNK * AIV.tokRate);
+  g.save(); g.beginPath(); g.rect(left, cy, pw, ch); g.clip(); g.font = '600 ' + Math.min(11, Math.floor(cw * 0.62)) + 'px ' + fM; g.textAlign = 'center';
+  for (var i = i0; i <= i1; i++) { if (i < 0 || i >= n) continue; var cx = left + (i / AIV.tokRate - (t - half)) / AIV.CHUNK * pw; g.fillStyle = tokColor(AIV.tok[i], K); g.fillRect(cx + 0.5, cy, cw - 1, ch); if (cw >= 11) { g.fillStyle = '#fff'; g.fillText(AIV.tok[i], cx + cw / 2, cy + ch / 2 + 4); } }
+  g.restore(); g.textAlign = 'left'; g.fillStyle = acc; g.fillRect(left + pw / 2 - 0.75, cy - 3, 1.5, ch + 6);
+  // what the current token stands for, against what was really there (the detail a codec throws away)
+  var py = cy + ch + 20, ph = Math.max(30, h - py - 8), bwd = pw / M;
+  g.font = '10px ' + fM; g.fillStyle = muted; g.fillText('token ' + AIV.tok[ti] + ' stands for the bars; the line is what was really there', left, py - 6);
+  for (var m = 0; m < M; m++) { var cvv = AIV.code[AIV.tok[ti] * M + m]; g.fillStyle = tokColor(AIV.tok[ti], K); g.globalAlpha = 0.75; g.fillRect(left + m * bwd + 0.5, py + ph - cvv * ph, bwd - 1, cvv * ph); }
+  g.globalAlpha = 1; g.strokeStyle = fg; g.lineWidth = 1.5; g.beginPath(); for (m = 0; m < M; m++) { var rv = AIV.X[ti * M + m], xx = left + (m + 0.5) * bwd, yy = py + ph - rv * ph; if (!m) g.moveTo(xx, yy); else g.lineTo(xx, yy); } g.stroke();
+}
+document.querySelectorAll('#aivShow button').forEach(function (b) { b.onclick = function () { AIV.show = b.dataset.v; document.querySelectorAll('#aivShow button').forEach(function (x) { x.classList.toggle('on', x === b); }); drawAiv(); }; });
 function drawAll() { if (VID.view === 'synths') return; // the deck and studio are hidden; setView redraws on the way back
-  if (typeof drawVideo === 'function' && VID.view === 'video') drawVideo(); drawSpace(); drawMotionTl(); drawOverview(); drawZoom(); drawTimeline(); drawSpec(); drawBands(); drawStruct(); drawEq(true); drawFp(); drawMeter(); updateTime(); }
+  if (typeof drawVideo === 'function' && VID.view === 'video') drawVideo(); drawSpace(); drawMotionTl(); drawOverview(); drawZoom(); drawTimeline(); drawSpec(); drawBands(); drawStruct(); drawEq(true); drawFp(); drawAiv(); drawMeter(); updateTime(); }
 function updateTime() {
   var t = currentPos(); $('timeNow').textContent = fmt(t);
   if (!S.song) return;
@@ -1027,6 +1141,7 @@ function tick() {
     updateTime(); drawZoom(); drawOverview(); drawMeter(); drawVideo();
     if (VID.view === 'studio') { drawTimeline(); drawSpace(); }
     if (fr % 6 === 0) drawMotionTl();
+    if (fr % 2 === 0 && VID.view === 'studio') drawAiv();
     if (++fr % 6 === 0) { drawSpec(); drawBands(); drawEq(false); drawFp(); }
     if (S.playing) { var ri = regionAt(currentPos()); if (ri !== S.sel && !S.loop && followRegion) { S.sel = ri; renderRack(); } }
     raf = requestAnimationFrame(loop);
@@ -1774,7 +1889,7 @@ function renderEqCtrl() {
     el.appendChild(list);
   }
 }
-if (/[?&]selftest\b/.test(location.search)) window.__rlTest = { get VID() { return VID; }, S: S, buildGraph: buildGraph, schedule: schedule, scheduleMotion: scheduleMotion, renderOffline: renderOffline, addZone: addZone, liveSoon: liveSoon, applySpacePreset: applySpacePreset, motionCurves: motionCurves, stageShow: stageShow, seek: seek, drawVideo: drawVideo, get stageOpts() { return stageOpts; }, get STAGE() { return STAGE; } };
+if (/[?&]selftest\b/.test(location.search)) window.__rlTest = { get VID() { return VID; }, S: S, buildGraph: buildGraph, schedule: schedule, scheduleMotion: scheduleMotion, renderOffline: renderOffline, addZone: addZone, liveSoon: liveSoon, applySpacePreset: applySpacePreset, motionCurves: motionCurves, stageShow: stageShow, seek: seek, drawVideo: drawVideo, get stageOpts() { return stageOpts; }, get STAGE() { return STAGE; }, get AIV() { return AIV; } };
 $('modeInsight').onclick = function () { setAMode('insight'); };
 $('modeControl').onclick = function () { setAMode('control'); };
 
