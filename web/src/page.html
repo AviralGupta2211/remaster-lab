@@ -79,6 +79,12 @@ canvas { display: block; width: 100%; }
 .chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 12.5px; background: var(--panel-2); white-space: nowrap; }
 .sp-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); vertical-align: 1px; }
 .sp-dot.on { background: var(--good); } .sp-dot.off { background: var(--faint); } .sp-dot.warn { background: var(--warn); } .sp-dot.wait { background: var(--accent); animation: sp-pulse 1s ease-in-out infinite; }
+.sp-item { display: flex; gap: 10px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.sp-item:last-child { border-bottom: 0; }
+.sp-item .rank { font: 500 13px/1 var(--f-mono); color: var(--faint); width: 20px; flex: none; text-align: right; }
+.sp-thumb { display: inline-block; width: 36px; height: 36px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); object-fit: cover; flex: none; }
+.sp-item .who { min-width: 0; } .sp-item .who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sp-item .who span { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes sp-pulse { 50% { opacity: .35; } }
 .chip b { font-family: var(--f-mono); font-weight: 500; }
 .chip.ok { border-color: var(--good); }
@@ -504,6 +510,30 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
     <div id="spSetup" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
       <p class="muted" style="margin:0 0 8px;font-size:13px">This page logs in through a Spotify <em>app</em> (just an ID — no secret, nothing sent anywhere but Spotify). To use your own: create one free at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>, add <code class="mono" id="spRedirectUri"></code> as a Redirect URI, enable the Web API, then paste its Client ID here.</p>
       <div class="row"><input class="text-in" id="spClientIdIn" placeholder="Spotify Client ID" aria-label="Spotify Client ID" style="max-width:360px"><button class="btn small primary" id="spSaveClientBtn">Save</button></div>
+    </div>
+    <div id="spTop" hidden style="margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+      <div class="row" style="justify-content:space-between">
+        <span class="label" id="spTopTitle">Your top music</span>
+        <div class="row" style="gap:8px">
+          <div class="seg" role="group" aria-label="Time range"><button data-spr="short_term">4 weeks</button><button data-spr="medium_term" class="on">6 months</button><button data-spr="long_term">~1 year</button></div>
+          <button class="btn small" id="spRefreshBtn" title="Fetch the lists again from Spotify">Refresh</button>
+          <button class="btn small" id="spMineBtn" hidden>Back to mine</button>
+        </div>
+      </div>
+      <p class="muted" id="spStats" style="margin:8px 0 10px;font-size:13px"></p>
+      <div class="split2">
+        <div><span class="label">Top artists</span><div id="spArtists" style="margin-top:6px"></div></div>
+        <div><span class="label">Top tracks</span><div id="spTracks" style="margin-top:6px"></div></div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn small" id="spJsonBtn">Download .json</button>
+        <button class="btn small" id="spCardBtn">Share card (.png)</button>
+      </div>
+      <p class="muted" id="spAttrib" style="margin:10px 0 0;font-size:12px;display:flex;align-items:center;gap:6px"></p>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label class="btn small file-btn">Import a friend's file…<input id="spImportIn" type="file" accept=".json,application/json"></label>
+      <span class="muted" style="font-size:12.5px">View a <code>spotify-top-….json</code> someone exported here — no Spotify login needed.</span>
     </div>
   </section>
 </div>
