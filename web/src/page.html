@@ -435,6 +435,7 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
     <div class="view" id="v-msg">
       <div class="row" style="margin-bottom:10px">
         <input class="text-in" id="aimsgIn" maxlength="192" placeholder="A message to hide in the song (up to 192 bytes)" aria-label="Message to hide" style="min-width:220px">
+        <span class="mono" id="aimsgLen" aria-live="polite" style="font-size:12px;color:var(--muted);white-space:nowrap">0 / 192 bytes</span>
         <button class="btn primary" id="aimsgEmbed" disabled>Embed</button>
         <button class="btn" id="aimsgDecode" disabled>Decode</button>
         <label class="btn file-btn">Decode a file…<input id="aimsgFile" type="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg,.aac"></label>

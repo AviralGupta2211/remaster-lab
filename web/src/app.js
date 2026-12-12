@@ -750,7 +750,7 @@ function enableUI() {
   $('aiBtn').disabled = !has || aiBusy;
   ['splitBtn', 'mergeBtn', 'resetRegBtn', 'copyAllBtn', 'resetRegionBtn', 'saveVerBtn', 'exportJsonBtn', 'testClipBtn'].forEach(function (id) { $(id).disabled = !has; });
   $('regName').disabled = !has;
-  $('aimsgEmbed').disabled = !has || aimsgRunning; $('aimsgDecode').disabled = !has || aimsgRunning;
+  $('aimsgEmbed').disabled = !has || aimsgRunning || aimsgOver(); $('aimsgDecode').disabled = !has || aimsgRunning;
   if (has && !S.song.analysis) { $('resetRegBtn').disabled = true; $('testClipBtn').disabled = true; }
 }
 
@@ -1132,6 +1132,12 @@ document.querySelectorAll('#aivShow button').forEach(function (b) { b.onclick = 
 var AIMSG = { key: '', busy: false, prog: 0, ready: false, dec: null, img: null, imgTheme: '', mags: null, cols: 0, span: 0 };
 var aimsgRunning = false;
 function utf8len(s) { try { return unescape(encodeURIComponent(s)).length; } catch (e) { return s.length; } } // lone surrogates must not throw mid-draw
+function aimsgOver() { return utf8len($('aimsgIn').value) > 192; } // maxlength counts characters; the embed limit is UTF-8 bytes
+function aimsgLenUI() {
+  var n = utf8len($('aimsgIn').value), over = n > 192, el = $('aimsgLen');
+  el.textContent = n + ' / 192 bytes'; el.style.color = over ? 'var(--bad)' : 'var(--muted)';
+  enableUI();
+}
 function aimsgKey() { return S.song ? S.song.title + '|' + S.song.duration + '|' + (S.aiMsg || '') : ''; }
 function aimsgReset() { AIMSG.key = ''; AIMSG.ready = false; AIMSG.img = null; AIMSG.dec = null; var el = $('aimsgResult'); if (el) el.innerHTML = ''; if (aimsgRunning) aimsgBusyUI(false); }
 function aimsgCompute() {
@@ -1501,6 +1507,8 @@ $('aiGpu').onchange = function () { $('aiEstimate').textContent = aiEstimate(); 
 $('stemIn').onchange = function (e) { importStems(e.target.files); e.target.value = ''; };
 $('eqSrc').onchange = function () { eqSel = null; drawEq(true); renderEqCtrl(); };
 $('eqN').onchange = function () { drawEq(true); };
+$('aimsgIn').oninput = aimsgLenUI;
+aimsgLenUI(); // Firefox restores the field across a reload; start the counter from what's really there
 $('aimsgEmbed').onclick = function () {
   if (!S.song || aimsgRunning) return;
   var text = $('aimsgIn').value;
