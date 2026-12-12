@@ -77,6 +77,9 @@ canvas { display: block; width: 100%; }
 #meter { height: 128px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--line); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 12.5px; background: var(--panel-2); white-space: nowrap; }
+.sp-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); vertical-align: 1px; }
+.sp-dot.on { background: var(--good); } .sp-dot.off { background: var(--faint); } .sp-dot.warn { background: var(--warn); } .sp-dot.wait { background: var(--accent); animation: sp-pulse 1s ease-in-out infinite; }
+@keyframes sp-pulse { 50% { opacity: .35; } }
 .chip b { font-family: var(--f-mono); font-weight: 500; }
 .chip.ok { border-color: var(--good); }
 
@@ -470,6 +473,26 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
       <div class="list" id="songList"><div class="empty">No songs yet.</div></div>
     </div>
   </section>
+
+  <section data-view="studio" class="panel" id="spotifyPanel" aria-label="Spotify">
+    <div class="row" style="justify-content:space-between">
+      <span class="label">Spotify</span>
+      <button class="btn small" id="spSetupBtn" title="Configure the Spotify Client ID this page logs in with">Set up</button>
+    </div>
+    <p class="muted" style="margin:6px 0 10px;font-size:13px">Connect your Spotify account to use features built on your listening history — the top tracks and artists behind your Spotify Wrapped. Remaster Lab only <em>reads</em> that data (scope <code>user-top-read</code>); nothing on your account is changed, and the connection lives only in this browser.</p>
+    <div class="row">
+      <button class="btn primary" id="spConnectBtn">Connect Spotify</button>
+      <button class="btn" id="spDisconnectBtn" hidden>Disconnect</button>
+      <span class="chip" id="spChipConn"></span>
+      <span class="chip" id="spChipWrap"></span>
+      <span class="muted" id="spWho" style="font-size:13px"></span>
+    </div>
+    <p class="note" id="spNote" style="margin:8px 0 0"></p>
+    <div id="spSetup" hidden style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px">
+      <p class="muted" style="margin:0 0 8px;font-size:13px">This page logs in through a Spotify <em>app</em> (just an ID — no secret, nothing sent anywhere but Spotify). To use your own: create one free at <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">developer.spotify.com/dashboard</a>, add <code class="mono" id="spRedirectUri"></code> as a Redirect URI, enable the Web API, then paste its Client ID here.</p>
+      <div class="row"><input class="text-in" id="spClientIdIn" placeholder="Spotify Client ID" aria-label="Spotify Client ID" style="max-width:360px"><button class="btn small primary" id="spSaveClientBtn">Save</button></div>
+    </div>
+  </section>
 </div>
 <div class="drop" id="dropOverlay" hidden>Drop a song to load it</div>
 <div class="toast" id="toast" hidden></div>
@@ -485,4 +508,7 @@ table.t td { padding: 6px 8px; border-bottom: 1px solid var(--line); font-varian
 </script>
 <script>
 /*APP*/
+</script>
+<script>
+/*SPOTIFY*/
 </script>

@@ -57,6 +57,13 @@ jobs:
           cp coi/package/coi-serviceworker.min.js ../web/dist/
 
       - name: Build the page
+        # SPOTIFY_CLIENT_ID is a repository variable (Settings → Secrets and variables → Actions → Variables):
+        # the Client ID of the site's Spotify app, whose Redirect URI is the site URL. It is public by design
+        # (PKCE flow, no secret); unset, the Spotify panel asks each visitor for their own.
+        # Tiers: a Personal app serves only its owner (who needs Premium) + 5 allowlisted users; serving the
+        # public needs Spotify's Business tier (developer.spotify.com/business/apply).
+        env:
+          SPOTIFY_CLIENT_ID: ${{ vars.SPOTIFY_CLIENT_ID }}
         run: python web/build.py --site
 
       - uses: actions/upload-pages-artifact@v3

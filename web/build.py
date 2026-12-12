@@ -9,7 +9,7 @@ For --site, put the model in web/dist/model/ first (tools/build_model.py) and th
 files in web/dist/model/ort/ (the Pages workflow does both); the manifest is then switched to load
 the runtime from the site itself.
 """
-import json, pathlib, sys
+import json, os, pathlib, sys
 
 HERE = pathlib.Path(__file__).parent
 SRC = HERE / "src"
@@ -26,7 +26,18 @@ def page_body() -> str:
     page = (SRC / "page.html").read_text()
     ai = (SRC / "aisplit.js").read_text() + "\n" + (SRC / "ai-worker.js").read_text()
     return (page.replace("/*AI*/", ai).replace("/*DSP*/", (SRC / "dsp.js").read_text())
-            .replace("/*SYNTH*/", (SRC / "synths.js").read_text()).replace("/*APP*/", (SRC / "app.js").read_text()))
+            .replace("/*SYNTH*/", (SRC / "synths.js").read_text()).replace("/*APP*/", (SRC / "app.js").read_text())
+            .replace("/*SPOTIFY*/", spotify_js()))
+
+
+def spotify_js() -> str:
+    """The Spotify module, with the site's app Client ID baked in when SPOTIFY_CLIENT_ID is
+    set (a Client ID is public — only the secret, which PKCE never uses, must stay private)."""
+    js = (SRC / "spotify.js").read_text()
+    cid = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
+    if cid:
+        js = js.replace("var SITE_CLIENT_ID = '';", "var SITE_CLIENT_ID = %s;" % json.dumps(cid), 1)
+    return js
 
 
 def build(mode: str) -> str:
